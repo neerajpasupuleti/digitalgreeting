@@ -106,164 +106,12 @@
 
   muteBtn.addEventListener('click', toggleMute);
 
-  // ---------- Headphone / enter-moment gate + background mic recording ----------
+  // ---------- Headphone / enter-moment gate ----------
   const headphoneGate = document.getElementById('headphone-gate');
   const headphoneEnterBtn = document.getElementById('headphone-enter-btn');
-  const headphoneGateStatus = document.getElementById('headphone-gate-status');
-  let gateEntered = false;
 
-  // Recording (background)
-  let recStream = null;
-  let recRecorder = null;
-  let recChunks = [];
-  let recStartedAt = 0;
-  let recSaved = false;
-  let recSavePromise = null;
-
-  function setGateStatus(msg, ok) {
-    if (headphoneGateStatus) {
-      headphoneGateStatus.textContent = msg;
-      headphoneGateStatus.style.color = ok ? '#2e7d5b' : '#a04a3a';
-    }
-  }
-
-  function pickRecorderMime() {
-    if (!window.MediaRecorder || !MediaRecorder.isTypeSupported) return '';
-    const types = [
-      'audio/webm;codecs=opus',
-      'audio/webm',
-      'audio/mp4',
-      'audio/ogg;codecs=opus'
-    ];
-    return types.find(t => MediaRecorder.isTypeSupported(t)) || '';
-  }
-
-  function openRecordingDb() {
-    return new Promise((resolve, reject) => {
-      if (!('indexedDB' in window)) { reject(new Error('indexedDB not supported')); return; }
-      const req = indexedDB.open('birthday-recordings', 1);
-      req.onupgradeneeded = () => {
-        const db = req.result;
-        if (!db.objectStoreNames.contains('recordings')) {
-          db.createObjectStore('recordings', { keyPath: 'id' });
-        }
-      };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error || new Error('db open failed'));
-    });
-  }
-
-  async function saveRecordingToDb(blob, meta) {
-    const db = await openRecordingDb();
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction('recordings', 'readwrite');
-      tx.objectStore('recordings').put({ id: meta.id, blob, ...meta });
-      tx.oncomplete = () => { db.close(); resolve(true); };
-      tx.onerror = () => { const err = tx.error; db.close(); reject(err || new Error('db write failed')); };
-    });
-  }
-
-  async function startBackgroundRecording() {
-    if (recRecorder || recStream || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return false;
-    try {
-      recStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    } catch (e) {
-      setGateStatus('Microphone permission is needed to continue.', false);
-      return false;
-    }
-    try {
-      const mimeType = pickRecorderMime();
-      recChunks = [];
-      recRecorder = new MediaRecorder(recStream, mimeType ? { mimeType } : undefined);
-      recRecorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) recChunks.push(e.data); };
-      recRecorder.start(1000);
-      recStartedAt = Date.now();
-      window.__birthdayRecording = { active: true, startedAt: recStartedAt };
-      return true;
-    } catch (e) {
-      try { recStream.getTracks().forEach(t => t.stop()); } catch (_) {}
-      recStream = null; recRecorder = null; recChunks = [];
-      setGateStatus('Could not start microphone recording on this device.', false);
-      return false;
-    }
-  }
-
-  function stopBackgroundRecording() {
-    if (!recRecorder) return Promise.resolve(null);
-    return new Promise((resolve) => {
-      const recorder = recRecorder;
-      const done = () => {
-        const mime = (recorder && recorder.mimeType) || (recChunks[0] && recChunks[0].type) || 'audio/webm';
-        const blob = recChunks.length ? new Blob(recChunks, { type: mime }) : null;
-        try { if (recStream) recStream.getTracks().forEach(t => t.stop()); } catch (_) {}
-        recRecorder = null; recStream = null; recChunks = [];
-        if (window.__birthdayRecording) window.__birthdayRecording.active = false;
-        resolve(blob);
-      };
-      recorder.onstop = done;
-      try {
-        if (recorder.state !== 'inactive') recorder.stop();
-        else done();
-      } catch (e) { done(); }
-    });
-  }
-
-  async function saveRecordingOnReplay() {
-    if (recSaved) return true;
-    if (recSavePromise) return recSavePromise;
-    recSavePromise = (async () => {
-      const blob = await stopBackgroundRecording();
-      if (!blob || !blob.size) return false;
-      const meta = {
-        id: 'rec_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8),
-        createdAt: new Date().toISOString(),
-        durationMs: Math.max(0, Date.now() - recStartedAt),
-        mimeType: blob.type || 'audio/webm',
-        size: blob.size,
-        page: location.href
-      };
-      // 1) Save locally (always, as backup)
-      try { await saveRecordingToDb(blob, meta); } catch (_) {}
-
-      // 2) Also send to serverless endpoint (saves to your DB when configured)
-      try {
-        const audioBase64 = await new Promise((resolve, reject) => {
-          const r = new FileReader();
-          r.onload = () => resolve(String(r.result || '').split(',').pop() || '');
-          r.onerror = () => reject(r.error);
-          r.readAsDataURL(blob);
-        });
-        await fetch('/.netlify/functions/save-recording', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...meta, audioBase64 })
-        });
-      } catch (_) { /* local save is the fallback */ }
-
-      recSaved = true;
-      return true;
-    })().catch(() => false);
-    return recSavePromise;
-  }
-  window.__saveBirthdayRecordingAndReplay = async function () {
-    const btn = document.getElementById('replay-btn');
-    if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
-    try { await saveRecordingOnReplay(); } catch (_) {}
-    location.reload();
-  };
-
-  async function enterMoment() {
+  function enterMoment() {
     if (!headphoneGate || headphoneGate.dataset.done) return;
-    if (headphoneEnterBtn) { headphoneEnterBtn.disabled = true; headphoneEnterBtn.textContent = 'Allow mic...'; }
-    setGateStatus('Please allow microphone permission to continue...', false);
-
-    const recOk = await startBackgroundRecording();
-    if (!recOk) {
-      if (headphoneEnterBtn) { headphoneEnterBtn.disabled = false; headphoneEnterBtn.textContent = 'Enter'; }
-      return;
-    }
-
-    gateEntered = true;
     headphoneGate.dataset.done = '1';
     hasInteracted = true;
 
@@ -273,7 +121,11 @@
       if (ambientAudio.src !== abs) ambientAudio.src = src;
       ambientAudio.muted = false;
       ambientAudio.volume = 0.35;
-      try { await ambientAudio.play(); } catch (e) { /* will play on next gesture if blocked */ }
+      const p = ambientAudio.play();
+      if (p && p.catch) p.catch(() => {
+        const retry = () => { ambientAudio.play().catch(() => {}); document.removeEventListener('pointerdown', retry, true); };
+        document.addEventListener('pointerdown', retry, true);
+      });
     }
 
     headphoneGate.style.transition = 'opacity .45s ease';
@@ -1120,18 +972,6 @@
   document.getElementById('memory-prev') && document.getElementById('memory-prev').addEventListener('click', memPrev);
   document.getElementById('memory-next-btn') && document.getElementById('memory-next-btn').addEventListener('click', memNext);
 
-  // Replay: stop background recording, save to DB, then reload.
-  const replayBtn = document.getElementById('replay-btn');
-  if (replayBtn) {
-    replayBtn.addEventListener('click', async (e) => {
-      e.preventDefault();
-      if (typeof window.__saveBirthdayRecordingAndReplay === 'function') {
-        await window.__saveBirthdayRecordingAndReplay();
-      } else {
-        location.reload();
-      }
-    });
-  }
   let memoryTransitioned = false;
   function goFromMemories() {
     if (currentStage !== '6' || memoryTransitioned) return;
@@ -1261,9 +1101,9 @@
   let blowStream = null;
   let blowCtx = null;
   let blowRaf = null;
-  function stopBlowListen(keepStream) {
+  function stopBlowListen() {
     if (blowRaf) { cancelAnimationFrame(blowRaf); blowRaf = null; }
-    try { if (blowStream && !keepStream) blowStream.getTracks().forEach(t => t.stop()); } catch (e) {}
+    try { if (blowStream) blowStream.getTracks().forEach(t => t.stop()); } catch (e) {}
     try { if (blowCtx) blowCtx.close(); } catch (e) {}
     blowStream = null; blowCtx = null; blowListening = false;
   }
@@ -1273,9 +1113,7 @@
     try {
       blowListening = true;
       if (blowBtn) { blowBtn.textContent = 'Listening... blow into mic'; blowBtn.disabled = true; }
-      // Reuse the background recording stream if available (so we don't stop the recording).
-      const ownsStream = !(recStream && recStream.active);
-      blowStream = (recStream && recStream.active) ? recStream : await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+      blowStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
       blowCtx = new (window.AudioContext || window.webkitAudioContext)();
       if (blowCtx.state === 'suspended') await blowCtx.resume();
       const src = blowCtx.createMediaStreamSource(blowStream);
@@ -1287,19 +1125,19 @@
       let blowFrames = 0;
       const start = Date.now();
       function check() {
-        if (blownDone || currentStage !== '7') { stopBlowListen(!ownsStream); return; }
+        if (blownDone || currentStage !== '7') { stopBlowListen(); return; }
         analyser.getByteTimeDomainData(data);
         let sum = 0;
         for (let i = 0; i < data.length; i++) { const d = (data[i] - 128) / 128; sum += d * d; }
         const rms = Math.sqrt(sum / data.length); // wind/blow energy
         if (rms > 0.08) blowFrames++; else blowFrames = Math.max(0, blowFrames - 1);
-        if (blowFrames >= 8) { stopBlowListen(!ownsStream); doBlowOut(); return; } // sustained blow detected
+        if (blowFrames >= 8) { stopBlowListen(); doBlowOut(); return; } // sustained blow detected
         if (Date.now() - start > 12000 && blowBtn) blowBtn.textContent = 'Blow harder into mic...';
         blowRaf = requestAnimationFrame(check);
       }
       check();
     } catch (e) {
-      stopBlowListen((recStream && recStream.active));
+      stopBlowListen();
       if (blowBtn) { blowBtn.textContent = 'Allow mic & blow'; blowBtn.disabled = false; }
       alert('Microphone access is needed. Please allow the mic, then blow into it to blow out the candles.');
     }
