@@ -36,8 +36,8 @@
     scene.fog = new THREE.Fog(0x1a0a12, 8, 18);
 
     camera = new THREE.PerspectiveCamera(45, w / h, 0.1, 50);
-    camera.position.set(0, 3.2, 7.5);
-    camera.lookAt(0, 1.2, 0);
+    camera.position.set(0, 3.0, 7.5);
+    camera.lookAt(0, 1.45, 0);
 
     renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
     renderer.setSize(w, h);
@@ -56,6 +56,7 @@
     scene.add(pink);
 
     cakeGroup = new THREE.Group();
+    cakeGroup.position.y = 0.28;
     scene.add(cakeGroup);
 
     buildCake();

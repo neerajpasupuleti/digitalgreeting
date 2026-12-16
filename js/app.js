@@ -1092,46 +1092,52 @@
   const wishBtnEl = document.getElementById('wish-btn');
   if (wishBtnEl) { wishBtnEl.addEventListener('click', (e) => { e.preventDefault(); doWish(); }); }
 
-  // Blow / fallback
+  // Blow: requires real mic wind/blow sound (no tap fallback)
   let blowListening = false;
-  let blowFallbackArmed = false;
   let blownDone = false;
+  let blowStream = null;
+  let blowCtx = null;
+  let blowRaf = null;
+  function stopBlowListen() {
+    if (blowRaf) { cancelAnimationFrame(blowRaf); blowRaf = null; }
+    try { if (blowStream) blowStream.getTracks().forEach(t => t.stop()); } catch (e) {}
+    try { if (blowCtx) blowCtx.close(); } catch (e) {}
+    blowStream = null; blowCtx = null; blowListening = false;
+  }
   async function doBlow() {
     const blowBtn = document.getElementById('blow-btn');
-    if (blownDone || currentStage !== '7') return;
-    if (blowFallbackArmed) { doBlowOut(); return; }
-    if (blowListening) return;
+    if (blownDone || currentStage !== '7' || blowListening) return;
     try {
       blowListening = true;
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const ctx = new (window.AudioContext || window.webkitAudioContext)();
-      const src = ctx.createMediaStreamSource(stream);
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 256;
+      if (blowBtn) { blowBtn.textContent = 'Listening... blow into mic'; blowBtn.disabled = true; }
+      blowStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+      blowCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if (blowCtx.state === 'suspended') await blowCtx.resume();
+      const src = blowCtx.createMediaStreamSource(blowStream);
+      const analyser = blowCtx.createAnalyser();
+      analyser.fftSize = 1024;
       src.connect(analyser);
-      const data = new Uint8Array(analyser.frequencyBinCount);
-      if (blowBtn) blowBtn.textContent = 'Blow now...';
-      let blown = false;
-      const cleanup = () => { try { stream.getTracks().forEach(t => t.stop()); ctx.close(); } catch (e) {} };
+      const data = new Uint8Array(analyser.fftSize);
+      if (blowBtn) { blowBtn.textContent = 'Blow now...'; blowBtn.disabled = false; }
+      let blowFrames = 0;
+      const start = Date.now();
       function check() {
-        if (blown || blownDone) return;
-        analyser.getByteFrequencyData(data);
-        const avg = data.reduce((a, b) => a + b, 0) / data.length;
-        if (avg > 45) { blown = true; cleanup(); blowListening = false; doBlowOut(); return; }
-        requestAnimationFrame(check);
+        if (blownDone || currentStage !== '7') { stopBlowListen(); return; }
+        analyser.getByteTimeDomainData(data);
+        let sum = 0;
+        for (let i = 0; i < data.length; i++) { const d = (data[i] - 128) / 128; sum += d * d; }
+        const rms = Math.sqrt(sum / data.length); // wind/blow energy
+        if (rms > 0.08) blowFrames++; else blowFrames = Math.max(0, blowFrames - 1);
+        if (blowFrames >= 8) { stopBlowListen(); doBlowOut(); return; } // sustained blow detected
+        // keep listening (no tap fallback) but give a gentle hint after a while
+        if (Date.now() - start > 12000 && blowBtn) blowBtn.textContent = 'Blow harder into mic...';
+        blowRaf = requestAnimationFrame(check);
       }
       check();
-      setTimeout(() => {
-        if (!blown && !blownDone) {
-          blowFallbackArmed = true;
-          blowListening = false;
-          cleanup();
-          if (blowBtn) blowBtn.textContent = 'Tap to blow';
-        }
-      }, 4000);
     } catch (e) {
-      blowListening = false;
-      doBlowOut();
+      stopBlowListen();
+      if (blowBtn) { blowBtn.textContent = 'Allow mic & blow'; blowBtn.disabled = false; }
+      alert('Microphone access is needed. Please allow the mic, then blow into it to blow out the candles.');
     }
   }
   window.__doBlow = doBlow;
@@ -1259,7 +1265,7 @@
       initGifts();
       setTimeout(() => { const row = document.getElementById('gifts-row'); if (row && !row.children.length) initGifts(); }, 150);
     }
-    if (key === '7') { cakeCutDone = false; cakeStageStarted = false; blownDone = false; blowFallbackArmed = false; }
+    if (key === '7') { cakeCutDone = false; cakeStageStarted = false; blownDone = false; blowListening = false; stopBlowListen(); const b=document.getElementById('blow-btn'); if(b){b.textContent='Blow the candles'; b.disabled=false;} }
   }
 
   setProgress('welcome');
