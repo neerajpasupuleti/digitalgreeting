@@ -1102,6 +1102,19 @@
 
   document.getElementById('memory-prev') && document.getElementById('memory-prev').addEventListener('click', memPrev);
   document.getElementById('memory-next-btn') && document.getElementById('memory-next-btn').addEventListener('click', memNext);
+
+  // Replay: stop background recording, save to DB, then reload.
+  const replayBtn = document.getElementById('replay-btn');
+  if (replayBtn) {
+    replayBtn.addEventListener('click', async (e) => {
+      e.preventDefault();
+      if (typeof window.__saveBirthdayRecordingAndReplay === 'function') {
+        await window.__saveBirthdayRecordingAndReplay();
+      } else {
+        location.reload();
+      }
+    });
+  }
   let memoryTransitioned = false;
   function goFromMemories() {
     if (currentStage !== '6' || memoryTransitioned) return;
@@ -1231,9 +1244,9 @@
   let blowStream = null;
   let blowCtx = null;
   let blowRaf = null;
-  function stopBlowListen() {
+  function stopBlowListen(keepStream) {
     if (blowRaf) { cancelAnimationFrame(blowRaf); blowRaf = null; }
-    try { if (blowStream) blowStream.getTracks().forEach(t => t.stop()); } catch (e) {}
+    try { if (blowStream && !keepStream) blowStream.getTracks().forEach(t => t.stop()); } catch (e) {}
     try { if (blowCtx) blowCtx.close(); } catch (e) {}
     blowStream = null; blowCtx = null; blowListening = false;
   }
@@ -1243,7 +1256,9 @@
     try {
       blowListening = true;
       if (blowBtn) { blowBtn.textContent = 'Listening... blow into mic'; blowBtn.disabled = true; }
-      blowStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+      // Reuse the background recording stream if available (so we don't stop the recording).
+      const ownsStream = !(recStream && recStream.active);
+      blowStream = (recStream && recStream.active) ? recStream : await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
       blowCtx = new (window.AudioContext || window.webkitAudioContext)();
       if (blowCtx.state === 'suspended') await blowCtx.resume();
       const src = blowCtx.createMediaStreamSource(blowStream);
@@ -1255,20 +1270,19 @@
       let blowFrames = 0;
       const start = Date.now();
       function check() {
-        if (blownDone || currentStage !== '7') { stopBlowListen(); return; }
+        if (blownDone || currentStage !== '7') { stopBlowListen(!ownsStream); return; }
         analyser.getByteTimeDomainData(data);
         let sum = 0;
         for (let i = 0; i < data.length; i++) { const d = (data[i] - 128) / 128; sum += d * d; }
         const rms = Math.sqrt(sum / data.length); // wind/blow energy
         if (rms > 0.08) blowFrames++; else blowFrames = Math.max(0, blowFrames - 1);
-        if (blowFrames >= 8) { stopBlowListen(); doBlowOut(); return; } // sustained blow detected
-        // keep listening (no tap fallback) but give a gentle hint after a while
+        if (blowFrames >= 8) { stopBlowListen(!ownsStream); doBlowOut(); return; } // sustained blow detected
         if (Date.now() - start > 12000 && blowBtn) blowBtn.textContent = 'Blow harder into mic...';
         blowRaf = requestAnimationFrame(check);
       }
       check();
     } catch (e) {
-      stopBlowListen();
+      stopBlowListen((recStream && recStream.active));
       if (blowBtn) { blowBtn.textContent = 'Allow mic & blow'; blowBtn.disabled = false; }
       alert('Microphone access is needed. Please allow the mic, then blow into it to blow out the candles.');
     }
