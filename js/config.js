@@ -106,7 +106,7 @@ const CONFIG = {
   finalLine: "Finally you ate cake, i think you enjoyed the digital experience, so once again happy birthday",
 
   audio: {
-    ambient: "media/ambient.wav",
+    ambient: "assets/A New Chapter Begins.mp3",
     heartbeat: "media/heartbeat.wav",
     reveal: "media/reveal.wav",
     sparkle: "media/sparkle.wav",

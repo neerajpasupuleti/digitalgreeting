@@ -1,4 +1,4 @@
-﻿(() => {
+(() => {
   const gate = document.getElementById('ribbon-gate');
   if (!gate) return;
   const scissor = document.getElementById('rg-scissor');
@@ -10,6 +10,7 @@
   let startX = 0;
   let baseLeft = 0;
   let maxTravel = 1;
+  let started = false;
 
   function layout() {
     const w = wrap.getBoundingClientRect().width;
@@ -66,35 +67,46 @@
     if (dx >= maxTravel * 0.82) completeCut();
   }
 
-  scissor.addEventListener('pointerdown', (e) => {
-    if (done) return;
-    dragging = true;
-    startX = e.clientX;
-    scissor.classList.add('dragging');
-    scissor.setPointerCapture && scissor.setPointerCapture(e.pointerId);
-    e.preventDefault();
-  });
-  scissor.addEventListener('pointermove', (e) => onMove(e.clientX));
   function endDrag(e) {
     if (!dragging || done) return;
     dragging = false;
     scissor.classList.remove('dragging');
-    // snap back if not cut
     scissor.style.left = baseLeft + 'px';
     if (e && scissor.releasePointerCapture) {
       try { scissor.releasePointerCapture(e.pointerId); } catch (_) {}
     }
   }
-  scissor.addEventListener('pointerup', endDrag);
-  scissor.addEventListener('pointercancel', endDrag);
 
-  // Keyboard fallback
-  scissor.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); completeCut(); }
-  });
-  // Tap/click fallback for accessibility
-  gate.addEventListener('dblclick', () => completeCut());
+  function bind() {
+    if (started) return;
+    started = true;
+    scissor.addEventListener('pointerdown', (e) => {
+      if (done) return;
+      dragging = true;
+      startX = e.clientX;
+      scissor.classList.add('dragging');
+      if (scissor.setPointerCapture) scissor.setPointerCapture(e.pointerId);
+      e.preventDefault();
+    });
+    scissor.addEventListener('pointermove', (e) => onMove(e.clientX));
+    scissor.addEventListener('pointerup', endDrag);
+    scissor.addEventListener('pointercancel', endDrag);
+    scissor.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); completeCut(); }
+    });
+    gate.addEventListener('dblclick', () => completeCut());
+    window.addEventListener('resize', layout, { passive: true });
+    layout();
+  }
 
-  window.addEventListener('resize', layout, { passive: true });
-  layout();
+  window.__startRibbonGate = function () {
+    gate.style.display = '';
+    bind();
+    layout();
+  };
+
+  // If the headphone gate was already dismissed before this script loaded, start now.
+  if (!document.getElementById('headphone-gate')) {
+    window.__startRibbonGate();
+  }
 })();

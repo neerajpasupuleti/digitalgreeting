@@ -53,7 +53,7 @@
     if (val.endsWith('.wav')) return val;
     return val.replace(/\.mp3$/i, '.wav');
   }
-  if (ambientAudio) ambientAudio.src = resolveAudio('ambient') || 'media/ambient.wav';
+  if (ambientAudio) ambientAudio.src = resolveAudio('ambient') || 'assets/A New Chapter Begins.mp3';
   if (sfxHeartbeat) sfxHeartbeat.src = resolveAudio('heartbeat') || 'media/heartbeat.wav';
   if (sfxReveal) sfxReveal.src = resolveAudio('reveal') || 'media/reveal.wav';
   if (sfxSparkle) sfxSparkle.src = resolveAudio('sparkle') || 'media/sparkle.wav';
@@ -108,6 +108,27 @@
   }
 
   muteBtn.addEventListener('click', toggleMute);
+
+  // ---------- Headphone / enter-moment gate ----------
+  const headphoneGate = document.getElementById('headphone-gate');
+  const headphoneEnterBtn = document.getElementById('headphone-enter-btn');
+  function enterMoment() {
+    if (!headphoneGate || headphoneGate.dataset.done) return;
+    headphoneGate.dataset.done = '1';
+    hasInteracted = true;
+    startAmbient();
+    headphoneGate.style.transition = 'opacity .45s ease';
+    headphoneGate.style.opacity = '0';
+    headphoneGate.style.pointerEvents = 'none';
+    setTimeout(() => {
+      if (headphoneGate.parentNode) headphoneGate.remove();
+      if (typeof window.__startRibbonGate === 'function') window.__startRibbonGate();
+      else window.__rgPendingStart = true;
+    }, 500);
+  }
+  if (headphoneEnterBtn) {
+    headphoneEnterBtn.addEventListener('click', (e) => { e.preventDefault(); enterMoment(); });
+  }
 
   // ---------- Stage navigation ----------
   function showStage(key) {
