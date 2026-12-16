@@ -45,13 +45,10 @@
   const sfxSparkle = document.getElementById('sfx-sparkle');
   const sfxBirthday = document.getElementById('sfx-birthday');
 
-  // Resolve .wav sources based on config (maps .mp3 keys to .wav generated files)
+  // Resolve audio source from config (respect the configured extension/path).
   function resolveAudio(key) {
     const val = (C.audio && C.audio[key]) || '';
-    // Use generated wavs if .mp3 not present
-    if (!val) return '';
-    if (val.endsWith('.wav')) return val;
-    return val.replace(/\.mp3$/i, '.wav');
+    return val || '';
   }
   if (ambientAudio) ambientAudio.src = resolveAudio('ambient') || 'assets/A New Chapter Begins.mp3';
   if (sfxHeartbeat) sfxHeartbeat.src = resolveAudio('heartbeat') || 'media/heartbeat.wav';
@@ -116,7 +113,19 @@
     if (!headphoneGate || headphoneGate.dataset.done) return;
     headphoneGate.dataset.done = '1';
     hasInteracted = true;
-    startAmbient();
+    if (ambientAudio) {
+      const src = resolveAudio('ambient') || 'assets/A New Chapter Begins.mp3';
+      const abs = new URL(src, window.location.href).href;
+      if (ambientAudio.src !== abs) ambientAudio.src = src;
+      ambientAudio.muted = false;
+      ambientAudio.volume = 0.35;
+      const p = ambientAudio.play();
+      if (p && p.catch) p.catch(() => {
+        // Retry once on next user gesture if blocked.
+        const retry = () => { ambientAudio.play().catch(() => {}); document.removeEventListener('pointerdown', retry, true); };
+        document.addEventListener('pointerdown', retry, true);
+      });
+    }
     headphoneGate.style.transition = 'opacity .45s ease';
     headphoneGate.style.opacity = '0';
     headphoneGate.style.pointerEvents = 'none';
