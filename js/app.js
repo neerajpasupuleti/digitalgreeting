@@ -82,6 +82,7 @@
 
   function startAmbient() {
     if (!ambientAudio || isMuted) return;
+    if (gateEntered && !gateHeadphonesOk) return;
     ambientAudio.volume = 0.35;
     ambientAudio.play().catch(() => {});
   }
@@ -109,28 +110,189 @@
   // ---------- Headphone / enter-moment gate ----------
   const headphoneGate = document.getElementById('headphone-gate');
   const headphoneEnterBtn = document.getElementById('headphone-enter-btn');
-  function enterMoment() {
+  const headphoneGateStatus = document.getElementById('headphone-gate-status');
+  let gateAudioCtx = null;
+  let gateAnalyser = null;
+  let gateSource = null;
+  let gateDest = null;
+  let gateStream = null;
+  let gateMonitorRaf = null;
+  let gateHeadphonesOk = false;
+  let gateEntered = false;
+
+  function setGateStatus(msg, ok) {
+    if (headphoneGateStatus) {
+      headphoneGateStatus.textContent = msg;
+      headphoneGateStatus.style.color = ok ? '#2e7d5b' : '#a04a3a';
+    }
+  }
+  function stopGateMonitor() {
+    if (gateMonitorRaf) { cancelAnimationFrame(gateMonitorRaf); gateMonitorRaf = null; }
+  }
+  async function ensureGateAudioGraph() {
+    if (!ambientAudio) return null;
+    if (!gateAudioCtx) gateAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (gateAudioCtx.state === 'suspended') { try { await gateAudioCtx.resume(); } catch (e) {} }
+    if (!gateSource) {
+      gateSource = gateAudioCtx.createMediaElementSource(ambientAudio);
+      gateAnalyser = gateAudioCtx.createAnalyser();
+      gateAnalyser.fftSize = 256;
+      gateDest = gateAudioCtx.createMediaStreamDestination();
+      gateSource.connect(gateAnalyser);
+      gateAnalyser.connect(gateDest);
+      gateAnalyser.connect(gateAudioCtx.destination); // route to selected output (headphones)
+    }
+    return gateAudioCtx;
+  }
+  async function detectHeadphones() {
+    // Require a headphones/Bluetooth output device to be present & selected.
+    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
+      return { ok: false, reason: 'This browser cannot verify headphones. Please use Chrome/Edge with headphones connected.' };
+    }
+    let devices = [];
+    try { devices = await navigator.mediaDevices.enumerateDevices(); } catch (e) {
+      return { ok: false, reason: 'Could not check audio devices. Please allow access and connect headphones.' };
+    }
+    const outputs = devices.filter(d => d.kind === 'audiooutput');
+    const labelsKnown = outputs.some(d => d.label && d.label.trim());
+    const isHeadphoneLabel = (label) => /headphone|headset|earphone|earbud|airpod|buds|bluetooth|hands-free|wireless/i.test(label || '');
+    const hasHeadphone = outputs.some(d => isHeadphoneLabel(d.label));
+
+    // If labels are hidden, request a brief mic permission to reveal labels, then re-check.
+    if (!labelsKnown) {
+      try {
+        gateStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        devices = await navigator.mediaDevices.enumerateDevices();
+        gateStream.getTracks().forEach(t => t.stop());
+        gateStream = null;
+      } catch (e) {
+        return { ok: false, reason: 'Connect Bluetooth headphones/buds and allow permission so we can detect them, then press Enter.' };
+      }
+    }
+    const outputs2 = (labelsKnown ? outputs : devices.filter(d => d.kind === 'audiooutput'));
+    const hasHeadphone2 = outputs2.some(d => isHeadphoneLabel(d.label));
+    const hasDefaultOnly = outputs2.length <= 1 && /default/i.test((outputs2[0] && outputs2[0].label) || 'default');
+
+    if (!hasHeadphone2 || (hasDefaultOnly && !isHeadphoneLabel((outputs2[0] || {}).label))) {
+      return { ok: false, reason: 'No headphones/Bluetooth buds detected. Please connect them and try again.' };
+    }
+
+    // Try to route audio to the detected headphone output (where supported).
+    const hp = outputs2.find(d => isHeadphoneLabel(d.label));
+    if (ambientAudio && typeof ambientAudio.setSinkId === 'function' && hp && hp.deviceId) {
+      try { await ambientAudio.setSinkId(hp.deviceId); } catch (e) { /* continue; some browsers block setSinkId */ }
+    }
+    return { ok: true, device: hp };
+  }
+  function monitorHeadphones() {
+    stopGateMonitor();
+    let lastCheck = 0;
+    const tick = async () => {
+      if (!gateEntered) return;
+      const now = Date.now();
+      if (now - lastCheck > 1200 && navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
+        lastCheck = now;
+        try {
+          const devs = await navigator.mediaDevices.enumerateDevices();
+          const outs = devs.filter(d => d.kind === 'audiooutput');
+          const hp = outs.find(d => /headphone|headset|earphone|earbud|airpod|buds|bluetooth|hands-free|wireless/i.test(d.label || ''));
+          if (!hp) {
+            gateHeadphonesOk = false;
+            try { ambientAudio.pause(); } catch (e) {}
+            setGateStatus('Headphones disconnected. Reconnect your Bluetooth/headphones to continue.', false);
+            headphoneGate.style.display = 'flex';
+            headphoneGate.style.opacity = '1';
+            headphoneGate.style.pointerEvents = 'auto';
+            headphoneGate.dataset.done = '';
+            if (headphoneEnterBtn) { headphoneEnterBtn.disabled = false; headphoneEnterBtn.textContent = 'Recheck & Continue'; }
+          } else {
+            if (!gateHeadphonesOk) {
+              gateHeadphonesOk = true;
+              setGateStatus('Headphones connected.', true);
+              headphoneGate.style.display = 'none';
+              headphoneGate.style.opacity = '0';
+              headphoneGate.style.pointerEvents = 'none';
+              headphoneGate.dataset.done = '1';
+            }
+          }
+        } catch (e) { /* ignore transient errors */ }
+      }
+      if (gateHeadphonesOk && ambientAudio && ambientAudio.paused && !isMuted) {
+        ambientAudio.play().catch(() => {});
+      }
+      gateMonitorRaf = requestAnimationFrame(tick);
+    };
+    gateMonitorRaf = requestAnimationFrame(tick);
+  }
+
+  async function enterMoment() {
     if (!headphoneGate || headphoneGate.dataset.done) return;
+    if (headphoneEnterBtn) { headphoneEnterBtn.disabled = true; headphoneEnterBtn.textContent = 'Checking...'; }
+    setGateStatus('Checking for connected headphones...', false);
+
+    const check = await detectHeadphones();
+    if (!check.ok) {
+      gateHeadphonesOk = false;
+      if (headphoneEnterBtn) { headphoneEnterBtn.disabled = false; headphoneEnterBtn.textContent = 'Enter'; }
+      setGateStatus(check.reason, false);
+      return;
+    }
+
+    gateHeadphonesOk = true;
+    gateEntered = true;
     headphoneGate.dataset.done = '1';
     hasInteracted = true;
+
+    try { await ensureGateAudioGraph(); } catch (e) { /* fallback to normal playback */ }
+
     if (ambientAudio) {
       const src = resolveAudio('ambient') || 'assets/A New Chapter Begins.mp3';
       const abs = new URL(src, window.location.href).href;
       if (ambientAudio.src !== abs) ambientAudio.src = src;
       ambientAudio.muted = false;
       ambientAudio.volume = 0.35;
-      const p = ambientAudio.play();
-      if (p && p.catch) p.catch(() => {
-        // Retry once on next user gesture if blocked.
-        const retry = () => { ambientAudio.play().catch(() => {}); document.removeEventListener('pointerdown', retry, true); };
-        document.addEventListener('pointerdown', retry, true);
+      try {
+        await ambientAudio.play();
+      } catch (e) {
+        // If blocked, keep gate and ask for another tap (must be user gesture).
+        gateEntered = false; gateHeadphonesOk = false; headphoneGate.dataset.done = '';
+        if (headphoneEnterBtn) { headphoneEnterBtn.disabled = false; headphoneEnterBtn.textContent = 'Enter'; }
+        setGateStatus('Tap Enter again to start the music (browser blocked autoplay).', false);
+        return;
+      }
+    }
+
+    // Watch for disconnection: pause if headphones removed.
+    if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
+      navigator.mediaDevices.addEventListener('devicechange', async () => {
+        if (!gateEntered) return;
+        const res = await detectHeadphones();
+        gateHeadphonesOk = !!res.ok;
+        if (!gateHeadphonesOk) {
+          try { ambientAudio.pause(); } catch (e) {}
+          setGateStatus('Headphones disconnected. Reconnect your Bluetooth/headphones to continue.', false);
+          headphoneGate.style.display = 'flex';
+          headphoneGate.style.opacity = '1';
+          headphoneGate.style.pointerEvents = 'auto';
+          if (headphoneEnterBtn) { headphoneEnterBtn.disabled = false; headphoneEnterBtn.textContent = 'Recheck & Continue'; }
+          headphoneGate.dataset.done = '';
+        } else {
+          setGateStatus('Headphones connected.', true);
+          headphoneGate.style.display = 'none';
+          headphoneGate.style.opacity = '0';
+          headphoneGate.style.pointerEvents = 'none';
+          headphoneGate.dataset.done = '1';
+          if (!isMuted) ambientAudio.play().catch(() => {});
+        }
       });
     }
+    monitorHeadphones();
+
     headphoneGate.style.transition = 'opacity .45s ease';
     headphoneGate.style.opacity = '0';
     headphoneGate.style.pointerEvents = 'none';
     setTimeout(() => {
-      if (headphoneGate.parentNode) headphoneGate.remove();
+      headphoneGate.style.display = 'none';
       if (typeof window.__startRibbonGate === 'function') window.__startRibbonGate();
       else window.__rgPendingStart = true;
     }, 500);
