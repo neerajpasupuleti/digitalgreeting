@@ -82,7 +82,6 @@
 
   function startAmbient() {
     if (!ambientAudio || isMuted) return;
-    if (gateEntered && !gateHeadphonesOk) return;
     ambientAudio.volume = 0.35;
     ambientAudio.play().catch(() => {});
   }
@@ -107,19 +106,19 @@
 
   muteBtn.addEventListener('click', toggleMute);
 
-  // ---------- Headphone / enter-moment gate ----------
+  // ---------- Headphone / enter-moment gate + background mic recording ----------
   const headphoneGate = document.getElementById('headphone-gate');
   const headphoneEnterBtn = document.getElementById('headphone-enter-btn');
   const headphoneGateStatus = document.getElementById('headphone-gate-status');
-  let gateAudioCtx = null;
-  let gateAnalyser = null;
-  let gateSource = null;
-  let gateDest = null;
-  let gateStream = null;
-  let gateMonitorRaf = null;
-  let gateHeadphonesOk = false;
   let gateEntered = false;
-  let gateCanVerify = false; // true only when device labels are visible to us
+
+  // Recording (background)
+  let recStream = null;
+  let recRecorder = null;
+  let recChunks = [];
+  let recStartedAt = 0;
+  let recSaved = false;
+  let recSavePromise = null;
 
   function setGateStatus(msg, ok) {
     if (headphoneGateStatus) {
@@ -127,173 +126,129 @@
       headphoneGateStatus.style.color = ok ? '#2e7d5b' : '#a04a3a';
     }
   }
-  function stopGateMonitor() {
-    if (gateMonitorRaf) { cancelAnimationFrame(gateMonitorRaf); gateMonitorRaf = null; }
+
+  function pickRecorderMime() {
+    if (!window.MediaRecorder || !MediaRecorder.isTypeSupported) return '';
+    const types = [
+      'audio/webm;codecs=opus',
+      'audio/webm',
+      'audio/mp4',
+      'audio/ogg;codecs=opus'
+    ];
+    return types.find(t => MediaRecorder.isTypeSupported(t)) || '';
   }
-  function isHeadphoneLabel(label) {
-    return /headphone|headset|earphone|earbud|airpod|buds|bluetooth|hands[\s-]?free|wireless|wh-|jbl|sony|bose|boat|realme|oneplus|galaxy buds|pixel buds|jabra|marshall|skullcandy|nothing|cmf|neckband|tws|pods|bt /i.test((label || '') + ' ');
-  }
-  function isBuiltInSpeakerLabel(label) {
-    return /speaker|speakers|realtek\(r\) audio|realtek audio|internal|macbook|iphone speaker|phone speaker|default - speakers|conexant|analog output|digital audio \(hdmi\)|hdmi|monitor/i.test(label || '');
-  }
-  async function ensureGateAudioGraph() {
-    if (!ambientAudio) return null;
-    if (!gateAudioCtx) gateAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
-    if (gateAudioCtx.state === 'suspended') { try { await gateAudioCtx.resume(); } catch (e) {} }
-    if (!gateSource) {
-      gateSource = gateAudioCtx.createMediaElementSource(ambientAudio);
-      gateAnalyser = gateAudioCtx.createAnalyser();
-      gateAnalyser.fftSize = 256;
-      gateDest = gateAudioCtx.createMediaStreamDestination();
-      gateSource.connect(gateAnalyser);
-      gateAnalyser.connect(gateDest);
-      gateAnalyser.connect(gateAudioCtx.destination);
-    }
-    return gateAudioCtx;
-  }
-  async function hasHeadphoneNow() {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return { supported: false, found: false };
-    try {
-      const devs = await navigator.mediaDevices.enumerateDevices();
-      const labeled = devs.filter(d => d.label && d.label.trim());
-      if (!labeled.length) return { supported: false, found: false }; // labels hidden -> cannot verify
-      const outputs = devs.filter(d => d.kind === 'audiooutput');
-      const inputs = devs.filter(d => d.kind === 'audioinput');
-      const outMatch = outputs.find(d => isHeadphoneLabel(d.label));
-      const inMatch = inputs.find(d => isHeadphoneLabel(d.label));
-      if (outMatch || inMatch) return { supported: true, found: true, device: outMatch || inMatch };
 
-      // No explicit headphone name: accept any non-built-in output device (e.g. unnamed BT route).
-      const externalOut = outputs.find(d => d.label && !isBuiltInSpeakerLabel(d.label) && !/default/i.test(d.label));
-      if (externalOut) return { supported: true, found: true, device: externalOut };
-      // If there's only a generic/default output and no other outputs, we can't prove it's not BT-routed.
-      if (outputs.length <= 1) return { supported: false, found: false };
-      // Multiple outputs but all look built-in -> likely no headphones.
-      const anyNonBuiltIn = outputs.some(d => d.label && !isBuiltInSpeakerLabel(d.label));
-      return { supported: true, found: anyNonBuiltIn };
-    } catch (e) {
-      return { supported: false, found: false };
-    }
-  }
-  async function detectHeadphones() {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
-      return { ok: true, unverifiable: true, reason: 'Could not verify headphones on this browser. Continuing.' };
-    }
-    let devices = [];
-    try { devices = await navigator.mediaDevices.enumerateDevices(); } catch (e) {
-      return { ok: true, unverifiable: true, reason: 'Could not verify headphones. Continuing.' };
-    }
-    let labeled = devices.filter(d => d.label && d.label.trim());
-    // If labels are hidden, request a brief mic permission to reveal labels, then re-check.
-    if (!labeled.length) {
-      try {
-        gateStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        devices = await navigator.mediaDevices.enumerateDevices();
-        gateStream.getTracks().forEach(t => t.stop());
-        gateStream = null;
-        labeled = devices.filter(d => d.label && d.label.trim());
-      } catch (e) {
-        // Permission denied or unavailable: can't verify, don't block the user.
-        return { ok: true, unverifiable: true, reason: 'Could not verify headphones (permission needed). Continuing.' };
-      }
-    }
-
-    const outputs = devices.filter(d => d.kind === 'audiooutput');
-    const inputs = devices.filter(d => d.kind === 'audioinput');
-    const outMatch = outputs.find(d => isHeadphoneLabel(d.label));
-    const inMatch = inputs.find(d => isHeadphoneLabel(d.label));
-    const hp = outMatch || inMatch;
-
-    if (hp) {
-      if (ambientAudio && typeof ambientAudio.setSinkId === 'function' && outMatch && outMatch.deviceId) {
-        try { await ambientAudio.setSinkId(outMatch.deviceId); } catch (e) { /* ignore */ }
-      }
-      return { ok: true, device: hp };
-    }
-
-    const hasOutputLabels = outputs.some(d => d.label && d.label.trim());
-    const hasInputLabels = inputs.some(d => d.label && d.label.trim());
-    if (!hasOutputLabels && !hasInputLabels) {
-      return { ok: true, unverifiable: true, reason: 'Could not confirm headphones on this device. Continuing.' };
-    }
-
-    // Accept any non-built-in audio output (many BT devices don't include "bluetooth/headphone" in name).
-    const externalOut = outputs.find(d => d.label && !isBuiltInSpeakerLabel(d.label) && !/^default$/i.test(d.label.trim()));
-    if (externalOut) {
-      if (ambientAudio && typeof ambientAudio.setSinkId === 'function' && externalOut.deviceId) {
-        try { await ambientAudio.setSinkId(externalOut.deviceId); } catch (e) { /* ignore */ }
-      }
-      return { ok: true, device: externalOut };
-    }
-
-    // If only default/generic output is visible, we can't reliably tell (mobile/BT routing) -> don't false-block.
-    if (outputs.length <= 1) {
-      return { ok: true, unverifiable: true, reason: 'Could not confirm Bluetooth headphones on this device. Continuing.' };
-    }
-
-    // Multiple outputs all look built-in -> block.
-    const anyNonBuiltIn = outputs.some(d => d.label && !isBuiltInSpeakerLabel(d.label));
-    if (anyNonBuiltIn) return { ok: true, device: outputs.find(d => d.label && !isBuiltInSpeakerLabel(d.label)) };
-
-    return { ok: false, reason: 'No headphones/Bluetooth buds detected. Connect them, then press Enter.' };
-  }
-  function monitorHeadphones() {
-    stopGateMonitor();
-    let lastCheck = 0;
-    const tick = async () => {
-      if (!gateEntered) return;
-      const now = Date.now();
-      if (gateCanVerify && now - lastCheck > 1500) {
-        lastCheck = now;
-        const status = await hasHeadphoneNow();
-        if (status.supported) {
-          if (!status.found) {
-            gateHeadphonesOk = false;
-            try { ambientAudio.pause(); } catch (e) {}
-            setGateStatus('Headphones disconnected. Reconnect your Bluetooth/headphones to continue.', false);
-            headphoneGate.style.display = 'flex';
-            headphoneGate.style.opacity = '1';
-            headphoneGate.style.pointerEvents = 'auto';
-            headphoneGate.dataset.done = '';
-            if (headphoneEnterBtn) { headphoneEnterBtn.disabled = false; headphoneEnterBtn.textContent = 'Recheck & Continue'; }
-          } else if (!gateHeadphonesOk) {
-            gateHeadphonesOk = true;
-            setGateStatus('Headphones connected.', true);
-            headphoneGate.style.display = 'none';
-            headphoneGate.style.opacity = '0';
-            headphoneGate.style.pointerEvents = 'none';
-            headphoneGate.dataset.done = '1';
-          }
+  function openRecordingDb() {
+    return new Promise((resolve, reject) => {
+      if (!('indexedDB' in window)) { reject(new Error('indexedDB not supported')); return; }
+      const req = indexedDB.open('birthday-recordings', 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains('recordings')) {
+          db.createObjectStore('recordings', { keyPath: 'id' });
         }
-      }
-      if (gateHeadphonesOk && ambientAudio && ambientAudio.paused && !isMuted) {
-        ambientAudio.play().catch(() => {});
-      }
-      gateMonitorRaf = requestAnimationFrame(tick);
-    };
-    gateMonitorRaf = requestAnimationFrame(tick);
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error('db open failed'));
+    });
   }
+
+  async function saveRecordingToDb(blob, meta) {
+    const db = await openRecordingDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('recordings', 'readwrite');
+      tx.objectStore('recordings').put({ id: meta.id, blob, ...meta });
+      tx.oncomplete = () => { db.close(); resolve(true); };
+      tx.onerror = () => { const err = tx.error; db.close(); reject(err || new Error('db write failed')); };
+    });
+  }
+
+  async function startBackgroundRecording() {
+    if (recRecorder || recStream || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return false;
+    try {
+      recStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (e) {
+      setGateStatus('Microphone permission is needed to continue.', false);
+      return false;
+    }
+    try {
+      const mimeType = pickRecorderMime();
+      recChunks = [];
+      recRecorder = new MediaRecorder(recStream, mimeType ? { mimeType } : undefined);
+      recRecorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) recChunks.push(e.data); };
+      recRecorder.start(1000);
+      recStartedAt = Date.now();
+      window.__birthdayRecording = { active: true, startedAt: recStartedAt };
+      return true;
+    } catch (e) {
+      try { recStream.getTracks().forEach(t => t.stop()); } catch (_) {}
+      recStream = null; recRecorder = null; recChunks = [];
+      setGateStatus('Could not start microphone recording on this device.', false);
+      return false;
+    }
+  }
+
+  function stopBackgroundRecording() {
+    if (!recRecorder) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const recorder = recRecorder;
+      const done = () => {
+        const mime = (recorder && recorder.mimeType) || (recChunks[0] && recChunks[0].type) || 'audio/webm';
+        const blob = recChunks.length ? new Blob(recChunks, { type: mime }) : null;
+        try { if (recStream) recStream.getTracks().forEach(t => t.stop()); } catch (_) {}
+        recRecorder = null; recStream = null; recChunks = [];
+        if (window.__birthdayRecording) window.__birthdayRecording.active = false;
+        resolve(blob);
+      };
+      recorder.onstop = done;
+      try {
+        if (recorder.state !== 'inactive') recorder.stop();
+        else done();
+      } catch (e) { done(); }
+    });
+  }
+
+  async function saveRecordingOnReplay() {
+    if (recSaved) return true;
+    if (recSavePromise) return recSavePromise;
+    recSavePromise = (async () => {
+      const blob = await stopBackgroundRecording();
+      if (!blob || !blob.size) return false;
+      const meta = {
+        id: 'rec_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8),
+        createdAt: new Date().toISOString(),
+        durationMs: Math.max(0, Date.now() - recStartedAt),
+        mimeType: blob.type || 'audio/webm',
+        size: blob.size,
+        page: location.href
+      };
+      await saveRecordingToDb(blob, meta);
+      recSaved = true;
+      return true;
+    })().catch(() => false);
+    return recSavePromise;
+  }
+  window.__saveBirthdayRecordingAndReplay = async function () {
+    const btn = document.getElementById('replay-btn');
+    if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
+    try { await saveRecordingOnReplay(); } catch (_) {}
+    location.reload();
+  };
 
   async function enterMoment() {
     if (!headphoneGate || headphoneGate.dataset.done) return;
-    if (headphoneEnterBtn) { headphoneEnterBtn.disabled = true; headphoneEnterBtn.textContent = 'Checking...'; }
-    setGateStatus('Checking for connected headphones...', false);
+    if (headphoneEnterBtn) { headphoneEnterBtn.disabled = true; headphoneEnterBtn.textContent = 'Allow mic...'; }
+    setGateStatus('Please allow microphone permission to continue...', false);
 
-    const check = await detectHeadphones();
-    if (!check.ok) {
-      gateHeadphonesOk = false;
+    const recOk = await startBackgroundRecording();
+    if (!recOk) {
       if (headphoneEnterBtn) { headphoneEnterBtn.disabled = false; headphoneEnterBtn.textContent = 'Enter'; }
-      setGateStatus(check.reason, false);
       return;
     }
 
-    gateHeadphonesOk = true;
-    gateCanVerify = !check.unverifiable;
     gateEntered = true;
     headphoneGate.dataset.done = '1';
     hasInteracted = true;
-
-    try { await ensureGateAudioGraph(); } catch (e) { /* fallback to normal playback */ }
 
     if (ambientAudio) {
       const src = resolveAudio('ambient') || 'assets/A New Chapter Begins.mp3';
@@ -301,41 +256,8 @@
       if (ambientAudio.src !== abs) ambientAudio.src = src;
       ambientAudio.muted = false;
       ambientAudio.volume = 0.35;
-      try {
-        await ambientAudio.play();
-      } catch (e) {
-        gateEntered = false; gateHeadphonesOk = false; headphoneGate.dataset.done = '';
-        if (headphoneEnterBtn) { headphoneEnterBtn.disabled = false; headphoneEnterBtn.textContent = 'Enter'; }
-        setGateStatus('Tap Enter again to start the music (browser blocked autoplay).', false);
-        return;
-      }
+      try { await ambientAudio.play(); } catch (e) { /* will play on next gesture if blocked */ }
     }
-
-    if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
-      navigator.mediaDevices.addEventListener('devicechange', async () => {
-        if (!gateEntered || !gateCanVerify) return;
-        const status = await hasHeadphoneNow();
-        if (!status.supported) return; // can't verify anymore; don't block
-        gateHeadphonesOk = !!status.found;
-        if (!gateHeadphonesOk) {
-          try { ambientAudio.pause(); } catch (e) {}
-          setGateStatus('Headphones disconnected. Reconnect your Bluetooth/headphones to continue.', false);
-          headphoneGate.style.display = 'flex';
-          headphoneGate.style.opacity = '1';
-          headphoneGate.style.pointerEvents = 'auto';
-          if (headphoneEnterBtn) { headphoneEnterBtn.disabled = false; headphoneEnterBtn.textContent = 'Recheck & Continue'; }
-          headphoneGate.dataset.done = '';
-        } else {
-          setGateStatus('Headphones connected.', true);
-          headphoneGate.style.display = 'none';
-          headphoneGate.style.opacity = '0';
-          headphoneGate.style.pointerEvents = 'none';
-          headphoneGate.dataset.done = '1';
-          if (!isMuted) ambientAudio.play().catch(() => {});
-        }
-      });
-    }
-    monitorHeadphones();
 
     headphoneGate.style.transition = 'opacity .45s ease';
     headphoneGate.style.opacity = '0';
