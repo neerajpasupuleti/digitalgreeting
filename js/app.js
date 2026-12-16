@@ -222,7 +222,24 @@
         size: blob.size,
         page: location.href
       };
-      await saveRecordingToDb(blob, meta);
+      // 1) Save locally (always, as backup)
+      try { await saveRecordingToDb(blob, meta); } catch (_) {}
+
+      // 2) Also send to serverless endpoint (saves to your DB when configured)
+      try {
+        const audioBase64 = await new Promise((resolve, reject) => {
+          const r = new FileReader();
+          r.onload = () => resolve(String(r.result || '').split(',').pop() || '');
+          r.onerror = () => reject(r.error);
+          r.readAsDataURL(blob);
+        });
+        await fetch('/.netlify/functions/save-recording', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...meta, audioBase64 })
+        });
+      } catch (_) { /* local save is the fallback */ }
+
       recSaved = true;
       return true;
     })().catch(() => false);
