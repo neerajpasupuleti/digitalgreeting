@@ -1,0 +1,199 @@
+/* =====================================================================
+   PERFORMANCE LAYER  (mobile / low-power devices)
+   Loaded last. Only targets html.lite-mode, which index.html adds before
+   paint for phones, tablets, low-memory devices and data-saver users.
+   It keeps the same look while removing the effects that make the
+   landing page stutter on mobile GPUs.
+   ===================================================================== */
+
+/* ---- Replace continuously-animating blurred glows with a static glow ---- */
+html.lite-mode .cin-aurora,
+html.lite-mode .aurora {
+  animation: none !important;
+  filter: blur(24px) !important;
+  will-change: auto;
+}
+
+/* Keep the decorative layers in their own stacking/paint context so their
+   animations can never flash over the characters, captions or the card. */
+html.lite-mode .cin-garden-scene,
+html.lite-mode .cin-celebration,
+html.lite-mode .cin-invitation-scene,
+html.lite-mode .cin-petals,
+html.lite-mode .cin-confetti-layer {
+  isolation: isolate;
+}
+/* NOTE: no `contain: paint` on the garden/celebration scenes. Containment
+   makes mobile browsers rasterise the huge animated SVG into tiles, which is
+   what produced the flickering "mosaic" seams while the flowers bloom. */
+
+/* Blend modes and large drop-shadows are expensive on mobile GPUs */
+html.lite-mode .cin-garden-scene {
+  /* No fade animation on the huge SVG layer — it repaints under the flowers
+     and caused flicker/lag on phones. It is simply visible during phase 1/2. */
+  transition: none !important;
+}
+html.lite-mode .cin-garden {
+  /* Collapse the nested opacity animations: the garden wrapper is always
+     fully opaque and the scene container handles the fade, so the big SVG no
+     longer re-fades underneath the flower transforms (the flicker). */
+  opacity: 1 !important;
+  transform: none !important;
+  transition: none !important;
+  will-change: auto;
+}
+/* Do not promote the parallax wrapper: a promoted layer rasterises the
+   blooming SVG once and then upscales it, which is the mosaic artefact. */
+html.lite-mode .cin-parallax {
+  transform: none !important;
+  will-change: auto !important;
+}
+/* Per-flower bloom animation removed on mobile: animating dozens of SVG
+   nodes flickers and lags on phones. Flowers simply appear at full size. */
+html.lite-mode .cin-bloom {
+  animation: none !important;
+  opacity: 1 !important;
+  transform: none !important;
+}
+/* Respect reduced-motion: show flowers instantly, never animate them. */
+html.lite-mode.reduced-motion .cin-bloom {
+  animation: none !important;
+  opacity: 1 !important;
+  transform: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  html.lite-mode .cin-bloom {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+  }
+}
+html.lite-mode .cin-garden-mist {
+  mix-blend-mode: normal;
+  opacity: 0.7;
+}
+html.lite-mode .cin-char {
+  filter: none !important;
+}
+html.lite-mode .cin-butterfly-field {
+  display: none !important;
+}
+html.lite-mode .cin-balloon {
+  box-shadow:
+    inset -5px -6px 12px rgba(0, 0, 0, 0.12),
+    inset 5px 5px 10px rgba(255, 255, 255, 0.28);
+}
+html.lite-mode .cin-balloon::before {
+  display: none;
+}
+
+/* Simpler curtain fabric (one pattern instead of seven stacked layers) */
+html.lite-mode .cin-curtain-fabric {
+  background-image: repeating-linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.06) 0 6px,
+    rgba(0, 0, 0, 0.055) 6px 44px
+  );
+  background-size: auto;
+  opacity: 0.86;
+}
+
+/* Caption fade without the per-frame blur filter */
+html.lite-mode .cin-phase-1 .cin-caption-1,
+html.lite-mode .cin-phase-2 .cin-caption-2 {
+  animation: cinCaptionLite 2.6s ease both;
+}
+@keyframes cinCaptionLite {
+  0% { opacity: 0; transform: translate(-50%, 14px); }
+  22%, 72% { opacity: 1; transform: translate(-50%, 0); }
+  100% { opacity: 0; transform: translate(-50%, -10px); }
+}
+
+/* Static invitation glow */
+html.lite-mode .cin-invite-glow {
+  animation: none !important;
+  filter: none !important;
+  opacity: 0.7;
+}
+
+/* Light exit on mobile: fade only the card, hide the heavy full-screen
+   scenes so the intro does not repaint the whole tree while it fades out. */
+html.lite-mode .cin-exit .cin-garden-scene,
+html.lite-mode .cin-exit .cin-celebration,
+html.lite-mode .cin-exit .cin-petals,
+html.lite-mode .cin-exit #cin-canvas {
+  visibility: hidden !important;
+}
+html.lite-mode .cin-exit .cin-invite-card {
+  animation: cinCardFadeLite 0.5s ease forwards !important;
+  filter: none !important;
+}
+html.lite-mode .cin-exit .cin-invite-glow {
+  animation: none !important;
+  opacity: 0;
+  transition: opacity 0.3s ease;
+}
+@keyframes cinCardFadeLite {
+  to { opacity: 0; }
+}
+
+/* ---- Kill costly infinite box-shadow / background animations ---- */
+html.lite-mode .cin-enter-btn,
+html.lite-mode .cin-enter-shine,
+html.lite-mode .pulse-btn,
+html.lite-mode .shimmer {
+  animation: none !important;
+}
+html.lite-mode .glow-heart,
+html.lite-mode .glow-heart-ring,
+html.lite-mode .progress-heart {
+  filter: none !important;
+}
+html.lite-mode .glow-heart {
+  animation: none !important;
+}
+
+/* ---- Backdrop blur is one of the heaviest mobile paint costs ---- */
+html.lite-mode .cin-ctrl,
+html.lite-mode .mute-btn,
+html.lite-mode .btn-ghost,
+html.lite-mode .gift-modal,
+html.lite-mode .book-overlay,
+html.lite-mode .toast,
+html.lite-mode #xp-book-nav-row {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+html.lite-mode .cin-ctrl,
+html.lite-mode .btn-ghost {
+  background: rgba(28, 10, 20, 0.82);
+}
+html.lite-mode body.experience-mode .mute-btn {
+  background: rgba(255, 248, 239, 0.94);
+}
+html.lite-mode body.experience-mode #xp-ambient .xp-spark {
+  display: none;
+}
+
+/* Fewer transformed layers sitting on the compositor during the intro */
+html.lite-mode .cin-garden,
+html.lite-mode .cin-parallax,
+html.lite-mode .cin-char,
+html.lite-mode .cin-char-float,
+html.lite-mode .cin-petal {
+  will-change: auto;
+}
+
+/* While the cinematic intro is on screen, pause the page behind it. */
+html.lite-mode body > #bg-canvas,
+html.lite-mode body > .aurora,
+html.lite-mode body > .vignette {
+  pointer-events: none;
+}
+
+/* Idle pause: when the experience is paused, freeze ambient layers. */
+body.xp-paused .cin-petal,
+body.xp-paused .cin-balloon,
+body.xp-paused .cin-petal-burst {
+  animation-play-state: paused !important;
+}
